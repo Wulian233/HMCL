@@ -2,24 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.account.friend;
 
+import com.google.gson.JsonParseException;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
-import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
-import org.jackhuang.hmcl.auth.Account.FriendControl;
+import javafx.scene.layout.BorderPane;
 import org.jackhuang.hmcl.auth.Account;
+import org.jackhuang.hmcl.auth.Account.FriendControl;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftService;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
-import org.jackhuang.hmcl.ui.SVG;
-import org.jackhuang.hmcl.ui.animation.TransitionPane;
-import org.jackhuang.hmcl.ui.construct.AdvancedListBox;
 import org.jackhuang.hmcl.ui.construct.RequiredValidator;
-import org.jackhuang.hmcl.ui.construct.TabController;
-import org.jackhuang.hmcl.ui.construct.TabItem;
 import org.jackhuang.hmcl.ui.construct.UserNameValidator;
-import org.jackhuang.hmcl.ui.decorator.DecoratorAnimatedPage;
 import org.jackhuang.hmcl.ui.decorator.DecoratorPage;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
@@ -31,61 +27,70 @@ import java.util.Locale;
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Provides navigation for the friend list and the add-friend prompt.
+/// Shows the friends and requests for one account and opens the add-friend prompt.
 @NotNullByDefault
-public final class FriendPage extends DecoratorAnimatedPage implements DecoratorPage {
-    /// The account whose friends are managed by this page.
-    private final Account account;
+public final class FriendPage extends BorderPane implements DecoratorPage {
     /// The service used to read and update friendships.
     private final FriendControl control;
 
-    /// The tab that lazily creates the friend list.
-    private final TabItem<FriendListPage> friendListPage;
+    /// The list and its search, filter, and management actions.
+    private final FriendListPage friendListPage;
 
-    /// The decorator state, initialized on first access.
-    private @Nullable ReadOnlyObjectWrapper<State> state;
+    /// The account-specific page title.
+    private final ReadOnlyObjectWrapper<State> state;
 
-    /// Creates the sidebar and opens the friend list tab.
+    /// Opens the friend list with the account name in the page title.
     public FriendPage(Account account, FriendControl control) {
-        this.account = account;
         this.control = control;
-
-        TransitionPane transitionPane = new TransitionPane();
-        friendListPage = new TabItem<>(() -> new FriendListPage(account, control, this::onAddFriend));
-        TabController tabs = new TabController(transitionPane, friendListPage);
-        tabs.selectTab(friendListPage);
-
-        getSidebar().addNavigationDrawerTab(tabs, friendListPage, i18n("account.friend"), SVG.GROUP);
-        setSidebarBottom(new AdvancedListBox().addNavigationDrawerItem(i18n("account.friend.add"), SVG.PERSON_ADD, this::onAddFriend));
-        setContent(transitionPane);
+        state = new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("account.friend") + " - " + account.getProfileName()));
+        friendListPage = new FriendListPage(account, control, this::onAddFriend);
+        setCenter(friendListPage);
     }
 
     /// Prompts for a username and sends a friend request through the account's service.
     private void onAddFriend() {
-        Controllers.prompt(i18n("account.friend.add"), (name, resultHandler) -> {
-            Task.supplyAsync(() -> control.updateFriend(name, null, FriendUpdateType.ADD)).whenComplete(Schedulers.javafx(), (result, e) -> {
+        Controllers.prompt(i18n("account.friend.add.prompt"), (name, resultHandler) -> {
+            Task.supplyAsync(Schedulers.io(), () -> control.updateFriend(name, null, FriendUpdateType.ADD)).whenComplete(Schedulers.javafx(), (result, e) -> {
                 if (e == null) {
                     resultHandler.resolve();
 
-                    friendListPage.getNode().setData(result, null);
+                    friendListPage.setData(result);
+                    Controllers.showToast(i18n("account.friend.add.sent", name));
                 } else {
-                    LOG.warning("Failed to add friend", e);
-                    if (e.getCause() instanceof ResponseCodeException cause && cause.getData() != null) {
-                        @Nullable MicrosoftService.MinecraftErrorResponse errResponse = JsonUtils.fromJson(cause.getData(), MicrosoftService.MinecraftErrorResponse.class);
-                        if (errResponse != null && errResponse.details != null && errResponse.details.status != null) {
-                            resultHandler.reject(i18n("account.failed." + errResponse.details.status.toLowerCase(Locale.ROOT)));
-                        } else resultHandler.reject(Accounts.localizeErrorMessage(e));
-                    } else resultHandler.reject(Accounts.localizeErrorMessage(e));
+                    LOG.warning("Failed to add friend: " + e.getMessage());
+                    resultHandler.reject(addFriendError(e));
                 }
             }).start();
         }, null, new RequiredValidator(), new UserNameValidator());
     }
 
-    /// Returns the lazily initialized title state for this account's friend page.
+    /// Uses a translated service error when the response contains a recognized status.
+    private static String addFriendError(Exception error) {
+        for (@Nullable Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ResponseCodeException response && response.getData() != null) {
+                try {
+                    @Nullable MicrosoftService.MinecraftErrorResponse details = JsonUtils.fromJson(
+                            response.getData(), MicrosoftService.MinecraftErrorResponse.class);
+                    if (details != null && details.details != null && details.details.status != null) {
+                        return switch (details.details.status.toLowerCase(Locale.ROOT)) {
+                            case "unknown_profile" -> i18n("account.failed.unknown_profile");
+                            case "cannot_add_self" -> i18n("account.failed.cannot_add_self");
+                            case "already_friends" -> i18n("account.failed.already_friends");
+                            case "invite_rejected" -> i18n("account.failed.invite_rejected");
+                            default -> Accounts.localizeErrorMessage(error);
+                        };
+                    }
+                } catch (JsonParseException ignored) {
+                    // Some authentication servers send plain text in their error responses.
+                }
+            }
+        }
+        return Accounts.localizeErrorMessage(error);
+    }
+
+    /// Returns the title state for this account's friend page.
     @Override
     public ReadOnlyObjectProperty<State> stateProperty() {
-        if (state == null)
-            state = new ReadOnlyObjectWrapper<>(State.fromTitle(i18n("account.friend") + " - " + account.getProfileName()));
-        return state;
+        return state.getReadOnlyProperty();
     }
 }

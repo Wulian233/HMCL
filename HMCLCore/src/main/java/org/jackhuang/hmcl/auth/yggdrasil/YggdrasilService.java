@@ -8,9 +8,7 @@ import com.google.gson.JsonParseException;
 import org.glavo.url.WebURL;
 import org.glavo.uuid.UUIDs;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
-import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateRequest;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
-import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceRequest;
 import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceResponse;
 import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.auth.AuthenticationException;
@@ -18,6 +16,7 @@ import org.jackhuang.hmcl.auth.ServerDisconnectException;
 import org.jackhuang.hmcl.auth.ServerResponseMalformedException;
 import org.jackhuang.hmcl.util.Base64Utils;
 import org.jackhuang.hmcl.util.StringUtils;
+import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.gson.InstantTypeAdapter;
 import org.jackhuang.hmcl.util.gson.UUIDTypeAdapter;
 import org.jackhuang.hmcl.util.gson.ValidationTypeAdapterFactory;
@@ -25,6 +24,7 @@ import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.HttpMultipartRequest;
 import org.jackhuang.hmcl.util.io.HttpRequest;
 import org.jackhuang.hmcl.util.io.NetworkUtils;
+import org.jackhuang.hmcl.util.io.ResponseCodeException;
 import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.NotNull;
@@ -36,8 +36,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Collections.unmodifiableList;
@@ -54,15 +57,39 @@ public class YggdrasilService {
     private final YggdrasilProvider provider;
     private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository;
 
+    /// Creates a Yggdrasil service with a shared cache for its player's profiles.
     public YggdrasilService(YggdrasilProvider provider) {
         this.provider = provider;
-        this.profileRepository = new ObservableOptionalCache<>(
-                uuid -> {
-                    LOG.info("Fetching properties of " + uuid + " from " + provider);
-                    return getCompleteGameProfile(uuid);
-                },
-                (uuid, e) -> LOG.warning("Failed to fetch properties of " + uuid + " from " + provider, e),
-                POOL);
+        this.profileRepository = createProfileRepository(this::getCompleteGameProfile, POOL, provider.toString());
+    }
+
+    /// Creates a profile cache that pauses remote lookups for one minute when its provider returns HTTP 429.
+    /// Cached profiles remain usable during the pause. Deferred lookups can be retried after it expires.
+    public static ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> createProfileRepository(
+            ExceptionalFunction<UUID, Optional<CompleteGameProfile>, AuthenticationException> fetch, Executor executor, String provider) {
+        AtomicLong retryAt = new AtomicLong(System.nanoTime());
+        return new ObservableOptionalCache<>(uuid -> {
+            if (retryAt.get() - System.nanoTime() > 0) {
+                // A failed load leaves the key uncached so it can be retried after the pause.
+                throw new CancellationException("Profile lookups paused after HTTP 429");
+            }
+            try {
+                return fetch.apply(uuid);
+            } catch (AuthenticationException e) {
+                if (e.getCause() instanceof ResponseCodeException response && response.getResponseCode() == 429) {
+                    long now = System.nanoTime();
+                    if (retryAt.getAndSet(now + TimeUnit.MINUTES.toNanos(1)) - now <= 0) {
+                        LOG.warning("Profile lookups to " + provider + " were rate-limited; pausing for one minute.");
+                    }
+                    throw new CancellationException("Profile lookups paused after HTTP 429");
+                }
+                throw e;
+            }
+        }, (uuid, error) -> {
+            if (!(error instanceof CancellationException)) {
+                LOG.warning("Failed to fetch properties of " + uuid + " from " + provider + ": " + error.getMessage());
+            }
+        }, executor);
     }
 
     public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getProfileRepository() {
@@ -165,18 +192,21 @@ public class YggdrasilService {
         }
     }
 
-    /**
-     * Get complete game profile.
-     * <p>
-     * Game profile provided from authentication is not complete (no skin data in properties).
-     *
-     * @param uuid the uuid that the character corresponding to.
-     * @return the complete game profile(filled with more properties)
-     */
+    /// Fetches a profile with its texture properties and preserves HTTP errors in the exception cause.
     public Optional<CompleteGameProfile> getCompleteGameProfile(UUID uuid) throws AuthenticationException {
         Objects.requireNonNull(uuid);
 
-        return Optional.ofNullable(fromJson(request(provider.getProfilePropertiesURL(uuid), null), CompleteGameProfile.class));
+        try {
+            String response = HttpRequest.GET(provider.getProfilePropertiesURL(uuid).toString()).getString();
+            return Optional.ofNullable(fromJson(response, CompleteGameProfile.class));
+        } catch (ResponseCodeException e) {
+            if (e.getResponseCode() == 404) {
+                return Optional.empty();
+            }
+            throw new ServerDisconnectException(e);
+        } catch (IOException e) {
+            throw new ServerDisconnectException(e);
+        }
     }
 
     public static Optional<Map<TextureType, Texture>> getTextures(CompleteGameProfile profile) throws ServerResponseMalformedException {
@@ -233,9 +263,9 @@ public class YggdrasilService {
         var url = provider.getFriendsURL().toString();
 
         return HttpRequest.GET(url)
-                .authorization("Bearer " + accessToken)
-                .retry(5)
-                .accept("application/json").getJson(FriendResponse.class);
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(FriendResponse.class);
     }
 
     /// Sends a friendship update to the configured provider.
@@ -243,10 +273,13 @@ public class YggdrasilService {
         var url = provider.getFriendsURL().toString();
 
         return HttpRequest.PUT(url)
-                .json(new FriendUpdateRequest(name, uuid != null ? uuid.toString() : null, updateType), GSON)
-                .authorization("Bearer " + accessToken)
-                .retry(5)
-                .accept("application/json").getJson(FriendResponse.class);
+                .json(mapOf(
+                        pair("name", name),
+                        pair("profileId", uuid == null ? null : uuid.toString()),
+                        pair("updateType", updateType.name())))
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(FriendResponse.class);
     }
 
     /// Publishes presence and fetches friends' presence from the configured provider.
@@ -254,10 +287,10 @@ public class YggdrasilService {
         var url = provider.getPresenceURL().toString();
 
         return HttpRequest.POST(url)
-                .json(new PresenceRequest(status), GSON)
-                .authorization("Bearer " + accessToken)
-                .retry(5)
-                .accept("application/json").getJson(PresenceResponse.class);
+                .json(mapOf(pair("status", status.name())))
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(PresenceResponse.class);
     }
 
     /// Performs a GET when the payload is null, or posts the payload as JSON otherwise.

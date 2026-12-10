@@ -10,9 +10,7 @@ import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
 import org.glavo.uuid.UUIDs;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
-import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateRequest;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
-import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceRequest;
 import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceResponse;
 import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.auth.AuthenticationException;
@@ -23,6 +21,7 @@ import org.jackhuang.hmcl.auth.yggdrasil.CompleteGameProfile;
 import org.jackhuang.hmcl.auth.yggdrasil.RemoteAuthenticationException;
 import org.jackhuang.hmcl.auth.yggdrasil.Texture;
 import org.jackhuang.hmcl.auth.yggdrasil.TextureType;
+import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilService;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.*;
 import org.jackhuang.hmcl.util.io.*;
@@ -56,12 +55,10 @@ public class MicrosoftService {
 
     private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository;
 
+    /// Creates a Microsoft service with a shared cache for public Minecraft profiles.
     public MicrosoftService(OAuth.Callback callback) {
         this.callback = requireNonNull(callback);
-        this.profileRepository = new ObservableOptionalCache<>(uuid -> {
-            LOG.info("Fetching properties of " + uuid);
-            return getCompleteGameProfile(uuid);
-        }, (uuid, e) -> LOG.warning("Failed to fetch properties of " + uuid, e), POOL);
+        this.profileRepository = YggdrasilService.createProfileRepository(this::getCompleteGameProfile, POOL, "sessionserver.mojang.com");
     }
 
     public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getProfileRepository() {
@@ -262,10 +259,21 @@ public class MicrosoftService {
         return JsonUtils.fromNonNullJson(result, MinecraftProfileResponse.class);
     }
 
+    /// Fetches a public profile and preserves the HTTP status in the cause of a failed request.
     public Optional<CompleteGameProfile> getCompleteGameProfile(UUID uuid) throws AuthenticationException {
         Objects.requireNonNull(uuid);
 
-        return Optional.ofNullable(GSON.fromJson(request("https://sessionserver.mojang.com/session/minecraft/profile/" + UUIDs.toCompactString(uuid), null), CompleteGameProfile.class));
+        try {
+            String response = HttpRequest.GET("https://sessionserver.mojang.com/session/minecraft/profile/" + UUIDs.toCompactString(uuid)).getString();
+            return Optional.ofNullable(GSON.fromJson(response, CompleteGameProfile.class));
+        } catch (ResponseCodeException e) {
+            if (e.getResponseCode() == 404) {
+                return Optional.empty();
+            }
+            throw new ServerDisconnectException(e);
+        } catch (IOException e) {
+            throw new ServerDisconnectException(e);
+        }
     }
 
     public void uploadSkin(String accessToken, boolean isSlim, Path file) throws AuthenticationException, UnsupportedOperationException {
@@ -295,25 +303,14 @@ public class MicrosoftService {
         }
     }
 
-    private static String request(String url, Object payload) throws AuthenticationException {
-        try {
-            if (payload == null)
-                return NetworkUtils.doGet(url);
-            else
-                return NetworkUtils.doPost(WebURL.parse(url), payload instanceof String ? (String) payload : GSON.toJson(payload), "application/json");
-        } catch (IOException e) {
-            throw new ServerDisconnectException(e);
-        }
-    }
-
     /// Fetches the friend list for the given Minecraft access token.
     public FriendResponse getFriendList(String accessToken) throws IOException {
         var url = "https://api.minecraftservices.com/friends";
 
         return HttpRequest.GET(url)
-                .authorization("Bearer " + accessToken)
-                .retry(5)
-                .accept("application/json").getJson(FriendResponse.class);
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(FriendResponse.class);
     }
 
     /// Sends a friendship update using the given Minecraft access token.
@@ -321,10 +318,13 @@ public class MicrosoftService {
         var url = "https://api.minecraftservices.com/friends";
 
         return HttpRequest.PUT(url)
-                .json(new FriendUpdateRequest(name, uuid != null ? uuid.toString() : null, updateType), GSON)
-                .authorization("Bearer " + accessToken)
-                .retry(5)
-                .accept("application/json").getJson(FriendResponse.class);
+                .json(mapOf(
+                        pair("name", name),
+                        pair("profileId", uuid == null ? null : uuid.toString()),
+                        pair("updateType", updateType.name())))
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(FriendResponse.class);
     }
 
     /// Publishes the supplied presence and fetches friends' presence.
@@ -332,10 +332,10 @@ public class MicrosoftService {
         var url = "https://api.minecraftservices.com/presence";
 
         return HttpRequest.POST(url)
-                .json(new PresenceRequest(status), GSON)
-                .authorization("Bearer " + accessToken)
-                .retry(5)
-                .accept("application/json").getJson(PresenceResponse.class);
+                .json(mapOf(pair("status", status.name())))
+                .authorization("Bearer", accessToken)
+                .accept("application/json")
+                .getJson(PresenceResponse.class);
     }
 
     public static class XboxAuthorizationException extends AuthenticationException {

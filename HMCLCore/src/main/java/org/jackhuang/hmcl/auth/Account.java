@@ -244,19 +244,6 @@ public abstract class Account implements Observable {
                 @SerializedName("name") String name) {
         }
 
-        /// The request payload for a friendship update.
-        ///
-        /// @param name the player's username when targeting by name
-        /// @param profileId the player's profile UUID as text when targeting by UUID
-        /// @param updateType the operation to perform
-        @JsonSerializable
-        @NotNullByDefault
-        record FriendUpdateRequest(
-                @SerializedName("name") @Nullable String name,
-                @SerializedName("profileId") @Nullable String profileId,
-                @SerializedName("updateType") FriendUpdateType updateType) {
-        }
-
         /// Operations supported by the friend update endpoint.
         @NotNullByDefault
         enum FriendUpdateType {
@@ -302,14 +289,6 @@ public abstract class Account implements Observable {
             PLAYING_REALMS,
             /// The player is on a third-party server.
             PLAYING_SERVER
-        }
-
-        /// The request payload for querying presence.
-        ///
-        /// @param status the presence to publish for the authenticated player
-        @JsonSerializable
-        @NotNullByDefault
-        record PresenceRequest(@SerializedName("status") PresenceStatus status) {
         }
     }
 }

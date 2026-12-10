@@ -143,36 +143,42 @@ public final class TexturesLoader {
     }
 
     public static ObjectBinding<LoadedTexture> skinBinding(YggdrasilService service, UUID uuid) {
-        LoadedTexture uuidFallback = getDefaultSkin(uuid);
-        return BindingMapping.of(service.getProfileRepository().binding(uuid))
-                .map(profile -> profile
-                        .flatMap(it -> {
-                            try {
-                                return YggdrasilService.getTextures(it);
-                            } catch (ServerResponseMalformedException e) {
-                                LOG.warning("Failed to parse texture payload", e);
-                                return Optional.empty();
-                            }
-                        })
-                        .flatMap(it -> Optional.ofNullable(it.get(TextureType.SKIN)))
-                        .filter(it -> StringUtils.isNotBlank(it.url())))
-                .asyncMap(it -> {
-                    if (it.isPresent()) {
-                        Texture texture = it.get();
-                        return CompletableFuture.supplyAsync(() -> {
-                            try {
-                                return loadTexture(texture);
-                            } catch (Throwable e) {
-                                LOG.warning("Failed to load texture " + texture.url() + ", using fallback texture", e);
-                                return uuidFallback;
-                            }
-                        }, POOL);
-                    } else {
-                        return CompletableFuture.completedFuture(uuidFallback);
-                    }
-                }, uuidFallback);
+        return profileSkinBinding(service.getProfileRepository().binding(uuid), uuid);
     }
 
+    private static ObjectBinding<LoadedTexture> profileSkinBinding(ObservableValue<Optional<CompleteGameProfile>> profile, UUID uuid) {
+        var textures = BindingMapping.of(profile).map(value -> value.flatMap(properties -> {
+            try {
+                return YggdrasilService.getTextures(properties);
+            } catch (ServerResponseMalformedException e) {
+                LOG.warning("Failed to parse texture payload", e);
+                return Optional.empty();
+            }
+        }));
+        return textureSkinBinding(textures, getDefaultSkin(uuid));
+    }
+
+    /// Loads the skin texture on the shared download pool, using the existing disk cache.
+    private static ObjectBinding<LoadedTexture> textureSkinBinding(ObservableValue<Optional<Map<TextureType, Texture>>> textures,
+                                                                   LoadedTexture fallback) {
+        return BindingMapping.of(textures)
+                .map(value -> value.map(entries -> entries.get(TextureType.SKIN)).filter(texture -> StringUtils.isNotBlank(texture.url())))
+                .asyncMap(skin -> {
+                    if (skin.isEmpty()) return CompletableFuture.completedFuture(fallback);
+
+                    Texture texture = skin.get();
+                    return CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return loadTexture(texture);
+                        } catch (Throwable e) {
+                            LOG.warning("Failed to load texture " + texture.url() + ", using fallback texture", e);
+                            return fallback;
+                        }
+                    }, POOL);
+                }, fallback);
+    }
+
+    /// Observes the account's selected skin and supplies its default skin while loading.
     public static ObservableValue<LoadedTexture> skinBinding(Account account) {
         LoadedTexture uuidFallback = getDefaultSkin(account.getProfileID());
         if (account instanceof OfflineAccount) {
@@ -209,24 +215,7 @@ public final class TexturesLoader {
 
             return binding;
         } else {
-            return BindingMapping.of(account.getTextures())
-                    .asyncMap(textures -> {
-                        if (textures.isPresent()) {
-                            Texture texture = textures.get().get(TextureType.SKIN);
-                            if (texture != null && StringUtils.isNotBlank(texture.url())) {
-                                return CompletableFuture.supplyAsync(() -> {
-                                    try {
-                                        return loadTexture(texture);
-                                    } catch (Throwable e) {
-                                        LOG.warning("Failed to load texture " + texture.url() + ", using fallback texture", e);
-                                        return uuidFallback;
-                                    }
-                                }, POOL);
-                            }
-                        }
-
-                        return CompletableFuture.completedFuture(uuidFallback);
-                    }, uuidFallback);
+            return textureSkinBinding(account.getTextures(), uuidFallback);
         }
     }
 
@@ -290,6 +279,19 @@ public final class TexturesLoader {
 
     public static void bindAvatar(Canvas canvas, YggdrasilService service, UUID uuid) {
         fxAvatarBinding(canvas, skinBinding(service, uuid));
+    }
+
+    public static void bindAvatar(Canvas canvas, Account account, UUID uuid) {
+        if (account.getProfileID().equals(uuid)) {
+            bindAvatar(canvas, account);
+        } else if (account instanceof MicrosoftAccount microsoft) {
+            fxAvatarBinding(canvas, profileSkinBinding(microsoft.getService().getProfileRepository().binding(uuid), uuid));
+        } else if (account instanceof YggdrasilAccount yggdrasil) {
+            bindAvatar(canvas, yggdrasil.getYggdrasilService(), uuid);
+        } else {
+            unbindAvatar(canvas);
+            drawAvatar(canvas, getDefaultSkin(uuid).image());
+        }
     }
 
     public static void bindAvatar(Canvas canvas, Account account) {

@@ -5,7 +5,6 @@ package org.jackhuang.hmcl.ui.account;
 import com.jfoenix.controls.JFXButton;
 import com.jfoenix.controls.JFXRadioButton;
 import com.jfoenix.effects.JFXDepthManager;
-import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -18,11 +17,11 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.auth.Account;
+import org.jackhuang.hmcl.auth.Account.FriendControl;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccount;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.offline.OfflineAccount;
-import org.jackhuang.hmcl.auth.yggdrasil.YggdrasilAccount;
 import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -32,12 +31,8 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.account.friend.FriendPage;
 import org.jackhuang.hmcl.ui.construct.SpinnerPane;
-import org.jackhuang.hmcl.util.io.ResponseCodeException;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
-
 import org.jetbrains.annotations.Nullable;
-
-import java.io.IOException;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
@@ -157,34 +152,16 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         FXUtils.installFastTooltip(btnFriend, i18n("account.friend"));
         spinnerFriend.setContent(btnFriend);
         btnFriend.setOnAction(actionEvent -> {
+            Account account = skinnable.getAccount();
+            if (!(account instanceof FriendControl control)) return;
+
             spinnerFriend.showSpinner();
-
-            var account = skinnable.getAccount();
-
-            skinnable.refreshAsync().whenComplete(exception -> {
-                Platform.runLater(spinnerFriend::hideSpinner);
-
-                if (exception != null) {
-                    Platform.runLater(() -> Controllers.showToast(Accounts.localizeErrorMessage(exception)));
-                    return;
-                }
-
-                if (account instanceof MicrosoftAccount microsoftAccount) {
-                    Platform.runLater(() -> Controllers.navigate(new FriendPage(account, microsoftAccount)));
-                } else if (account instanceof YggdrasilAccount yggdrasilAccount) {
-                    try {
-                        yggdrasilAccount.getFriendList();
-                        Platform.runLater(() -> Controllers.navigate(new FriendPage(account, yggdrasilAccount)));
-                    } catch (IOException e) {
-                        Platform.runLater(() -> {
-                            if (e instanceof ResponseCodeException responseCodeException && responseCodeException.getResponseCode() == 404) {
-                                Controllers.dialog(i18n("account.friend.unsupported"));
-                                return;
-                            }
-
-                            Controllers.showToast(Accounts.localizeErrorMessage(e));
-                        });
-                    }
+            skinnable.refreshAsync().whenComplete(Schedulers.javafx(), exception -> {
+                spinnerFriend.hideSpinner();
+                if (exception == null) {
+                    Controllers.navigate(new FriendPage(account, control));
+                } else {
+                    Controllers.showToast(Accounts.localizeErrorMessage(exception));
                 }
             }).start();
         });
