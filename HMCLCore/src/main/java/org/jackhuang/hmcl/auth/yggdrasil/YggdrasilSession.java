@@ -15,18 +15,21 @@ import org.jetbrains.annotations.Nullable;
 import java.util.*;
 import java.util.stream.Collectors;
 
+/// Holds authentication data returned by a Yggdrasil server or loaded from storage.
+///
+/// @param clientToken the identifier of the client that owns the session
+/// @param accessToken the session access token, if supplied
+/// @param selectedProfile the selected profile, if a character has been selected
+/// @param availableProfiles the available profiles, if returned by the server
+/// @param userProperties the user properties, if supplied
 @Immutable
-public class YggdrasilSession {
+public record YggdrasilSession(String clientToken, @Nullable String accessToken,
+                               @Nullable GameProfile selectedProfile, @Nullable List<GameProfile> availableProfiles,
+                               @Nullable Map<String, String> userProperties) {
 
-    private final String clientToken;
-    private final String accessToken;
-    private final GameProfile selectedProfile;
-    private final List<GameProfile> availableProfiles;
-
-    @Nullable
-    private final Map<String, String> userProperties;
-
-    public YggdrasilSession(String clientToken, String accessToken, GameProfile selectedProfile, List<GameProfile> availableProfiles, Map<String, String> userProperties) {
+    /// Creates a session and registers its access token for log redaction.
+    public YggdrasilSession(String clientToken, @Nullable String accessToken, @Nullable GameProfile selectedProfile,
+                           @Nullable List<GameProfile> availableProfiles, @Nullable Map<String, String> userProperties) {
         this.clientToken = clientToken;
         this.accessToken = accessToken;
         this.selectedProfile = selectedProfile;
@@ -34,32 +37,6 @@ public class YggdrasilSession {
         this.userProperties = userProperties;
 
         if (accessToken != null) Logger.registerAccessToken(accessToken);
-    }
-
-    public String getClientToken() {
-        return clientToken;
-    }
-
-    public String getAccessToken() {
-        return accessToken;
-    }
-
-    /**
-     * @return nullable (null if no character is selected)
-     */
-    public GameProfile getSelectedProfile() {
-        return selectedProfile;
-    }
-
-    /**
-     * @return nullable (null if the YggdrasilSession is loaded from storage)
-     */
-    public List<GameProfile> getAvailableProfiles() {
-        return availableProfiles;
-    }
-
-    public Map<String, String> getUserProperties() {
-        return userProperties;
     }
 
     public boolean hasProfileName() {
@@ -112,6 +89,12 @@ public class YggdrasilSession {
                                 .collect(Collectors.toMap(Map.Entry::getKey,
                                         e -> Collections.singleton(e.getValue()))))
                         .map(GSON_PROPERTIES::toJson).orElse("{}"));
+    }
+
+    /// Returns a description that excludes the access token and user properties.
+    @Override
+    public String toString() {
+        return "YggdrasilSession[selectedProfile=" + selectedProfile + "]";
     }
 
     private static final Gson GSON_PROPERTIES = new Gson();

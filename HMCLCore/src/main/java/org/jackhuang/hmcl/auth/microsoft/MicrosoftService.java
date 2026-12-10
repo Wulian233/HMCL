@@ -9,6 +9,12 @@ import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
 import org.glavo.url.WebURL;
 import org.glavo.uuid.UUIDs;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendResponse;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateRequest;
+import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
+import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceRequest;
+import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceResponse;
+import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.auth.AuthenticationException;
 import org.jackhuang.hmcl.auth.OAuth;
 import org.jackhuang.hmcl.auth.ServerDisconnectException;
@@ -21,12 +27,15 @@ import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.gson.*;
 import org.jackhuang.hmcl.util.io.*;
 import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -297,6 +306,38 @@ public class MicrosoftService {
         }
     }
 
+    /// Fetches the friend list for the given Minecraft access token.
+    public FriendResponse getFriendList(String accessToken) throws IOException {
+        var url = "https://api.minecraftservices.com/friends";
+
+        return HttpRequest.GET(url)
+                .authorization("Bearer " + accessToken)
+                .retry(5)
+                .accept("application/json").getJson(FriendResponse.class);
+    }
+
+    /// Sends a friendship update using the given Minecraft access token.
+    public FriendResponse updateFriend(String accessToken, @Nullable String name, @Nullable UUID uuid, FriendUpdateType updateType) throws IOException {
+        var url = "https://api.minecraftservices.com/friends";
+
+        return HttpRequest.PUT(url)
+                .json(new FriendUpdateRequest(name, uuid != null ? uuid.toString() : null, updateType), GSON)
+                .authorization("Bearer " + accessToken)
+                .retry(5)
+                .accept("application/json").getJson(FriendResponse.class);
+    }
+
+    /// Publishes the supplied presence and fetches friends' presence.
+    public PresenceResponse getPresence(String accessToken, @NotNull PresenceStatus status) throws IOException {
+        var url = "https://api.minecraftservices.com/presence";
+
+        return HttpRequest.POST(url)
+                .json(new PresenceRequest(status), GSON)
+                .authorization("Bearer " + accessToken)
+                .retry(5)
+                .accept("application/json").getJson(PresenceResponse.class);
+    }
+
     public static class XboxAuthorizationException extends AuthenticationException {
         private final long errorCode;
         private final String redirect;
@@ -462,16 +503,31 @@ public class MicrosoftService {
         }
     }
 
-    private static class MinecraftErrorResponse {
-        public String path;
-        public String errorType;
-        public String error;
-        public String errorMessage;
-        public String developerMessage;
+    /// The error payload returned by Minecraft services.
+    public static class MinecraftErrorResponse {
+        /// The failed request path, if supplied.
+        public @Nullable String path;
+        /// The error category, if supplied.
+        public @Nullable String errorType;
+        /// The error identifier, if supplied.
+        public @Nullable String error;
+        /// The error message, if supplied.
+        public @Nullable String errorMessage;
+        /// The developer-facing error message, if supplied.
+        public @Nullable String developerMessage;
+        /// Additional diagnostics, if supplied.
+        public @Nullable Details details;
+    }
+
+    /// Additional diagnostics for a Minecraft services error.
+    public static class Details {
+        /// The endpoint-specific status code, if supplied.
+        public @Nullable String status;
     }
 
     private static final Gson GSON = new GsonBuilder()
             .registerTypeAdapterFactory(ValidationTypeAdapterFactory.INSTANCE)
+            .registerTypeAdapter(Instant.class, InstantTypeAdapter.INSTANCE)
             .create();
 
 }

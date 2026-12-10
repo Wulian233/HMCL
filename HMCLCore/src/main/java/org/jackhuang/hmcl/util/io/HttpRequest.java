@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.util.io;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import org.jackhuang.hmcl.task.Schedulers;
@@ -168,6 +169,11 @@ public abstract class HttpRequest {
 
         public T json(Object payload) throws JsonParseException {
             return string(payload instanceof String ? (String) payload : GSON.toJson(payload), "application/json");
+        }
+
+        /// Sends the supplied JSON string or serializes the payload with the given Gson instance.
+        public T json(Object payload, Gson gson) throws JsonParseException {
+            return string(payload instanceof String ? (String) payload : gson.toJson(payload), "application/json");
         }
 
         public T form(Map<String, String> params) {
