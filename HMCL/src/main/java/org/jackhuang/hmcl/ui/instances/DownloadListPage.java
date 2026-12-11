@@ -509,19 +509,19 @@ public class DownloadListPage extends Control implements DecoratorPage {
             {
                 spinnerPane.loadingProperty().bind(getSkinnable().loadingProperty());
                 spinnerPane.failedReasonProperty().bind(
-                    Bindings.createStringBinding(() -> {
-                        if (getSkinnable().isFailed()) {
-                            return i18n("download.failed.refresh");
-                        } else if (!getSkinnable().isLoading() && getSkinnable().pageCount.get() >= 0 && getSkinnable().items.isEmpty()) {
-                            return i18n("search.no_results_found");
-                        } else {
-                            return null;
-                        }
-                    },
-                    getSkinnable().failedProperty(),
-                    getSkinnable().loadingProperty(),
-                    getSkinnable().pageCount,
-                    getSkinnable().items)
+                        Bindings.createStringBinding(() -> {
+                                    if (getSkinnable().isFailed()) {
+                                        return i18n("download.failed.refresh");
+                                    } else if (!getSkinnable().isLoading() && getSkinnable().pageCount.get() >= 0 && getSkinnable().items.isEmpty()) {
+                                        return i18n("search.no_results_found");
+                                    } else {
+                                        return null;
+                                    }
+                                },
+                                getSkinnable().failedProperty(),
+                                getSkinnable().loadingProperty(),
+                                getSkinnable().pageCount,
+                                getSkinnable().items)
                 );
                 spinnerPane.setOnFailedAction(e -> {
                     if (getSkinnable().isFailed() && getSkinnable().retrySearch != null) {
@@ -612,9 +612,9 @@ public class DownloadListPage extends Control implements DecoratorPage {
                 setGraphic(null);
             } else {
                 setPadding(
-                    getIndex() == listView.getItems().size() - 1
-                        ? LAST_PADDING
-                        : PADDING
+                        getIndex() == listView.getItems().size() - 1
+                                ? LAST_PADDING
+                                : PADDING
                 );
 
                 @Nullable AddonProjectInfoRegistry<?> registry = AddonProjectInfoRegistry.getByAddonType(page.type);

@@ -231,6 +231,14 @@ public abstract class Account implements Observable {
                 @SerializedName("incomingRequests") List<FriendItem> incomingRequests,
                 @SerializedName("outgoingRequests") List<FriendItem> outgoingRequests,
                 @SerializedName("empty") boolean empty) {
+            /// Treats omitted lists from the service as empty lists.
+            public FriendResponse(@Nullable List<FriendItem> friends, @Nullable List<FriendItem> incomingRequests,
+                                  @Nullable List<FriendItem> outgoingRequests, boolean empty) {
+                this.friends = Objects.requireNonNullElse(friends, List.of());
+                this.incomingRequests = Objects.requireNonNullElse(incomingRequests, List.of());
+                this.outgoingRequests = Objects.requireNonNullElse(outgoingRequests, List.of());
+                this.empty = empty;
+            }
         }
 
         /// Identifies a friend or the other player in a pending request.
@@ -270,7 +278,7 @@ public abstract class Account implements Observable {
         @NotNullByDefault
         record PresenceItem(
                 @SerializedName("profileId") UUID profileId,
-                @SerializedName("status") PresenceStatus status,
+                @SerializedName("status") @Nullable PresenceStatus status,
                 @SerializedName("lastUpdated") @Nullable Instant lastUpdated) {
         }
 

@@ -11,7 +11,9 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
+import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 
 import javafx.application.Platform;
@@ -28,16 +30,23 @@ public final class ObservableCache<K, V, E extends Exception> {
     private final BiConsumer<K, Throwable> exceptionHandler;
     private final V fallbackValue;
     private final Executor executor;
+    private final Function<K, Optional<V>> restore;
     private final ObservableHelper observable = new ObservableHelper();
     private final Map<K, V> cache = new HashMap<>();
     private final Map<K, CompletableFuture<V>> pendings = new HashMap<>();
     private final Map<K, Boolean> invalidated = new HashMap<>();
 
     public ObservableCache(ExceptionalFunction<K, V, E> source, BiConsumer<K, Throwable> exceptionHandler, V fallbackValue, Executor executor) {
+        this(source, exceptionHandler, fallbackValue, executor, null);
+    }
+
+    public ObservableCache(ExceptionalFunction<K, V, E> source, BiConsumer<K, Throwable> exceptionHandler,
+                           V fallbackValue, Executor executor, Function<K, Optional<V>> restore) {
         this.source = source;
         this.exceptionHandler = exceptionHandler;
         this.fallbackValue = fallbackValue;
         this.executor = executor;
+        this.restore = restore;
     }
 
     public Optional<V> getImmediately(K key) {
@@ -75,7 +84,7 @@ public final class ObservableCache<K, V, E extends Exception> {
             lock.unlock();
         }
 
-        executor.execute(() -> {
+        Runnable lookup = () -> {
             V result;
             try {
                 result = source.apply(key);
@@ -101,16 +110,39 @@ public final class ObservableCache<K, V, E extends Exception> {
             }
             future.complete(result);
             Platform.runLater(observable::invalidate);
-        });
+        };
+
+        if (restore != null && getImmediately(key).isEmpty()) {
+            // Cached entries should appear even when the source executor is waiting on earlier requests.
+            Schedulers.io().execute(() -> {
+                try {
+                    restore.apply(key).ifPresent(value -> restoreValue(key, value));
+                } finally {
+                    executor.execute(lookup);
+                }
+            });
+        } else {
+            executor.execute(lookup);
+        }
 
         return future;
     }
 
-    public V get(K key) {
-        V cached;
+    private void restoreValue(K key, V value) {
         lock.lock();
         try {
-            cached = cache.get(key);
+            if (cache.putIfAbsent(key, value) != null) return;
+            invalidated.put(key, Boolean.TRUE);
+        } finally {
+            lock.unlock();
+        }
+        Platform.runLater(observable::invalidate);
+    }
+
+    public V get(K key) {
+        lock.lock();
+        try {
+           V cached = cache.get(key);
             if (cached != null && !invalidated.containsKey(key)) {
                 return cached;
             }
@@ -123,11 +155,7 @@ public final class ObservableCache<K, V, E extends Exception> {
         } catch (CompletionException | CancellationException ignored) {
         }
 
-        if (cached == null) {
-            return fallbackValue;
-        } else {
-            return cached;
-        }
+        return getImmediately(key).orElse(fallbackValue);
     }
 
     public V getDirectly(K key) throws E {

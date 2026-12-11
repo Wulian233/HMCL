@@ -14,48 +14,36 @@ import javafx.scene.layout.Region;
 import javafx.util.Duration;
 import org.jackhuang.hmcl.auth.Account;
 import org.jackhuang.hmcl.auth.Account.FriendControl.FriendUpdateType;
+import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceItem;
 import org.jackhuang.hmcl.auth.Account.FriendControl.PresenceStatus;
 import org.jackhuang.hmcl.game.TexturesLoader;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.ListPaneBase.ItemCell;
 import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.account.friend.FriendListPage.Row;
 import org.jackhuang.hmcl.ui.construct.Tag;
 import org.jackhuang.hmcl.ui.construct.TwoLineListItem;
 import org.jackhuang.hmcl.util.i18n.I18n;
-import org.jetbrains.annotations.NotNullByDefault;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
-/// Renders a friend or pending request with its avatar, status, and available actions.
-@NotNullByDefault
-public final class FriendListCell extends ItemCell<FriendListItem> {
-    /// The account whose profile service supplies friend avatars.
+public final class FriendListCell extends ItemCell<Row> {
     private final Account account;
-    /// The canvas displaying the current player's avatar.
     private final Canvas avatar = new Canvas(32, 32);
-    /// Waits briefly before fetching avatars for cells that may scroll out of view.
     private final PauseTransition avatarDelay = new PauseTransition(Duration.millis(120));
-    /// The player name, presence, and request status.
     private final TwoLineListItem twoLineListItem = new TwoLineListItem();
 
-    /// Copies the player's profile UUID.
-    private final JFXButton copyButton = FXUtils.newToggleButton4(SVG.CONTENT_COPY);
-    /// Opens the confirmation to remove a friend.
-    private final JFXButton deleteButton = FXUtils.newToggleButton4(SVG.PERSON_OFF);
-    /// Opens the confirmation to accept a request.
-    private final JFXButton acceptButton = FXUtils.newToggleButton4(SVG.PERSON_CHECK);
-    /// Opens the confirmation to reject a request.
-    private final JFXButton rejectButton = FXUtils.newToggleButton4(SVG.PERSON_CANCEL);
-    /// Opens the confirmation to revoke a request.
-    private final JFXButton revokeButton = FXUtils.newToggleButton4(SVG.PERSON_CANCEL);
-    /// Displays the actions available for the current entry.
+    private final JFXButton copyButton;
+    private final JFXButton deleteButton;
+    private final JFXButton acceptButton;
+    private final JFXButton rejectButton;
+    private final JFXButton revokeButton;
     private final HBox actions = new HBox();
 
-    /// Creates a cell that delegates friend updates to the list page.
-    FriendListCell(ListView<FriendListItem> listView, Account account, FriendListPage friendListPage) {
+    FriendListCell(ListView<Row> listView, Account account, FriendListPage friendListPage) {
         super(listView);
 
         this.account = account;
@@ -72,20 +60,12 @@ public final class FriendListCell extends ItemCell<FriendListItem> {
         center.getChildren().setAll(avatar, twoLineListItem);
         root.setCenter(center);
 
-        copyButton.setOnAction(event -> FXUtils.copyText(getItem().profileId().toString(), i18n("account.friend.uuid.copied")));
-        describeAction(copyButton, i18n("account.copy_uuid"));
-
-        deleteButton.setOnAction(event -> friendListPage.confirmUpdateFriend(getItem(), FriendUpdateType.REMOVE, i18n("account.friend.delete.confirm"), i18n("account.friend.delete.failed")));
-        describeAction(deleteButton, i18n("account.friend.delete"));
-
-        acceptButton.setOnAction(event -> friendListPage.confirmUpdateFriend(getItem(), FriendUpdateType.ADD, i18n("account.friend.accept.confirm"), i18n("account.friend.accept.failed")));
-        describeAction(acceptButton, i18n("account.friend.accept"));
-
-        rejectButton.setOnAction(event -> friendListPage.confirmUpdateFriend(getItem(), FriendUpdateType.REMOVE, i18n("account.friend.reject.confirm"), i18n("account.friend.reject.failed")));
-        describeAction(rejectButton, i18n("account.friend.reject"));
-
-        revokeButton.setOnAction(event -> friendListPage.confirmUpdateFriend(getItem(), FriendUpdateType.REMOVE, i18n("account.friend.revoke.confirm"), i18n("account.friend.revoke.failed")));
-        describeAction(revokeButton, i18n("account.friend.revoke"));
+        copyButton = rowAction(SVG.CONTENT_COPY, i18n("account.copy_uuid"),
+                item -> FXUtils.copyText(item.friend().profileId().toString(), i18n("account.friend.uuid.copied")));
+        deleteButton = updateAction(SVG.PERSON_OFF, "account.friend.delete", friendListPage, FriendUpdateType.REMOVE);
+        acceptButton = updateAction(SVG.PERSON_CHECK, "account.friend.accept", friendListPage, FriendUpdateType.ADD);
+        rejectButton = updateAction(SVG.PERSON_CANCEL, "account.friend.reject", friendListPage, FriendUpdateType.REMOVE);
+        revokeButton = updateAction(SVG.PERSON_CANCEL, "account.friend.revoke", friendListPage, FriendUpdateType.REMOVE);
 
         actions.setAlignment(Pos.CENTER_RIGHT);
         actions.setSpacing(4);
@@ -95,32 +75,36 @@ public final class FriendListCell extends ItemCell<FriendListItem> {
         setContent(root);
     }
 
-    /// Updates the avatar, presence label, and actions when the cell is reused.
     @Override
-    protected void updateListItem(@Nullable FriendListItem item) {
+    protected void updateListItem(Row item) {
         avatarDelay.stop();
         avatarDelay.setOnFinished(null);
         TexturesLoader.unbindAvatar(avatar);
 
         if (item == null) return;
 
-        var uuid = item.profileId();
+        var uuid = item.friend().profileId();
 
-        TexturesLoader.drawAvatar(avatar, TexturesLoader.getDefaultSkin(uuid).image());
-        avatarDelay.setOnFinished(event -> TexturesLoader.bindAvatar(avatar, account, uuid));
-        avatarDelay.playFromStart();
+        if (TexturesLoader.getCachedAvatarSkin(account, uuid).isPresent()) {
+            TexturesLoader.bindAvatar(avatar, account, uuid);
+        } else {
+            TexturesLoader.drawAvatar(avatar, TexturesLoader.getDefaultSkin(uuid).image());
+            avatarDelay.setOnFinished(event -> TexturesLoader.bindAvatar(avatar, account, uuid));
+            avatarDelay.playFromStart();
+        }
 
-        twoLineListItem.setTitle(item.name());
+        twoLineListItem.setTitle(item.friend().name());
 
         twoLineListItem.getTags().clear();
-        switch (item.status()) {
-            case NORMAL -> {
-                @Nullable PresenceStatus presence = item.presenceStatus();
-                String status = presence == null ? i18n("account.friend.presence_status.unknown")
-                        : i18n("account.friend.presence_status." + presence.name().toLowerCase(Locale.ROOT));
-                twoLineListItem.setSubtitle(item.lastUpdated() == null ? status
-                        : status + " · " + i18n("account.friend.presence_status.last_updated", I18n.formatDateTime(item.lastUpdated())));
-                actions.getChildren().setAll(copyButton, deleteButton);
+        switch (item.relationship()) {
+            case FRIEND -> {
+                PresenceItem presence = item.presence();
+                PresenceStatus state = presence == null ? null : presence.status();
+                String status = state == null ? i18n("account.friend.presence_status.unknown")
+                        : i18n("account.friend.presence_status." + state.name().toLowerCase(Locale.ROOT));
+                twoLineListItem.setSubtitle(presence == null || presence.lastUpdated() == null ? status
+                        : status + " · " + i18n("account.friend.presence_status.last_updated", I18n.formatDateTime(presence.lastUpdated())));
+                actions.getChildren().setAll(deleteButton, copyButton);
             }
             case INCOMING -> {
                 twoLineListItem.setSubtitle(null);
@@ -135,9 +119,21 @@ public final class FriendListCell extends ItemCell<FriendListItem> {
         }
     }
 
-    /// Gives an icon button the same description for tooltips and assistive technology.
-    private static void describeAction(JFXButton button, String label) {
+    private JFXButton rowAction(SVG icon, String label, Consumer<Row> action) {
+        JFXButton button = FXUtils.newToggleButton4(icon);
         button.setAccessibleText(label);
         FXUtils.installFastTooltip(button, label);
+        button.setOnAction(event -> {
+            Row item = getItem();
+            if (item != null) action.accept(item);
+        });
+        return button;
+    }
+
+    private JFXButton updateAction(SVG icon, String key, FriendListPage page, FriendUpdateType type) {
+        JFXButton button = rowAction(icon, i18n(key),
+                item -> page.confirmUpdateFriend(item, type, i18n(key + ".confirm"), i18n(key + ".failed")));
+        button.disableProperty().bind(page.updatingFriendProperty());
+        return button;
     }
 }

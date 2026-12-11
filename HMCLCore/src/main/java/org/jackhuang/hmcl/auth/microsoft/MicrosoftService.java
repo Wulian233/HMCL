@@ -58,7 +58,8 @@ public class MicrosoftService {
     /// Creates a Microsoft service with a shared cache for public Minecraft profiles.
     public MicrosoftService(OAuth.Callback callback) {
         this.callback = requireNonNull(callback);
-        this.profileRepository = YggdrasilService.createProfileRepository(this::getCompleteGameProfile, POOL, "sessionserver.mojang.com");
+        this.profileRepository = YggdrasilService.createProfileRepository(
+                MicrosoftService::profileUrl, this::getCompleteGameProfile, POOL, "sessionserver.mojang.com");
     }
 
     public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getProfileRepository() {
@@ -264,7 +265,7 @@ public class MicrosoftService {
         Objects.requireNonNull(uuid);
 
         try {
-            String response = HttpRequest.GET("https://sessionserver.mojang.com/session/minecraft/profile/" + UUIDs.toCompactString(uuid)).getString();
+            String response = HttpRequest.GET(profileUrl(uuid).toString()).getString();
             return Optional.ofNullable(GSON.fromJson(response, CompleteGameProfile.class));
         } catch (ResponseCodeException e) {
             if (e.getResponseCode() == 404) {
@@ -274,6 +275,11 @@ public class MicrosoftService {
         } catch (IOException e) {
             throw new ServerDisconnectException(e);
         }
+    }
+
+    /// Returns the Mojang session server URL used for fetching and caching public profiles.
+    private static WebURL profileUrl(UUID uuid) {
+        return WebURL.parse("https://sessionserver.mojang.com/session/minecraft/profile/" + UUIDs.toCompactString(uuid));
     }
 
     public void uploadSkin(String accessToken, boolean isSlim, Path file) throws AuthenticationException, UnsupportedOperationException {

@@ -15,9 +15,12 @@ import org.jackhuang.hmcl.auth.AuthenticationException;
 import org.jackhuang.hmcl.auth.ServerDisconnectException;
 import org.jackhuang.hmcl.auth.ServerResponseMalformedException;
 import org.jackhuang.hmcl.util.Base64Utils;
+import org.jackhuang.hmcl.util.CacheRepository;
+import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalFunction;
 import org.jackhuang.hmcl.util.gson.InstantTypeAdapter;
+import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.gson.UUIDTypeAdapter;
 import org.jackhuang.hmcl.util.gson.ValidationTypeAdapterFactory;
 import org.jackhuang.hmcl.util.io.FileUtils;
@@ -60,12 +63,13 @@ public class YggdrasilService {
     /// Creates a Yggdrasil service with a shared cache for its player's profiles.
     public YggdrasilService(YggdrasilProvider provider) {
         this.provider = provider;
-        this.profileRepository = createProfileRepository(this::getCompleteGameProfile, POOL, provider.toString());
+        this.profileRepository = createProfileRepository(provider::getProfilePropertiesURL, this::getCompleteGameProfile, POOL, provider.toString());
     }
 
-    /// Creates a profile cache that pauses remote lookups for one minute when its provider returns HTTP 429.
-    /// Cached profiles remain usable during the pause. Deferred lookups can be retried after it expires.
+    /// Restores public profiles from HMCL's cache directory before refreshing them in the background.
+    /// A provider returning HTTP 429 pauses remote lookups for one minute without dropping restored profiles.
     public static ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> createProfileRepository(
+            ExceptionalFunction<UUID, WebURL, AuthenticationException> profileUrl,
             ExceptionalFunction<UUID, Optional<CompleteGameProfile>, AuthenticationException> fetch, Executor executor, String provider) {
         AtomicLong retryAt = new AtomicLong(System.nanoTime());
         return new ObservableOptionalCache<>(uuid -> {
@@ -74,7 +78,9 @@ public class YggdrasilService {
                 throw new CancellationException("Profile lookups paused after HTTP 429");
             }
             try {
-                return fetch.apply(uuid);
+                Optional<CompleteGameProfile> profile = fetch.apply(uuid);
+                saveCachedProfile(profileUrl, uuid, profile);
+                return profile;
             } catch (AuthenticationException e) {
                 if (e.getCause() instanceof ResponseCodeException response && response.getResponseCode() == 429) {
                     long now = System.nanoTime();
@@ -89,7 +95,47 @@ public class YggdrasilService {
             if (!(error instanceof CancellationException)) {
                 LOG.warning("Failed to fetch properties of " + uuid + " from " + provider + ": " + error.getMessage());
             }
-        }, executor);
+        }, executor, uuid -> readCachedProfile(profileUrl, uuid));
+    }
+
+    /// Locates a persisted public profile by endpoint and UUID in the configured cache directory.
+    private static @Nullable Path profileCacheFile(WebURL url) {
+        @Nullable Path cache = CacheRepository.getInstance().getCacheDirectory();
+        if (cache == null) return null;
+
+        String key = DigestUtils.digestToString("SHA-256", url.toString().getBytes(UTF_8));
+        return cache.resolve("profiles").resolve(key.substring(0, 2)).resolve(key + ".json");
+    }
+
+    /// Reads a saved profile if its file exists and contains the requested player.
+    private static Optional<CompleteGameProfile> readCachedProfile(
+            ExceptionalFunction<UUID, WebURL, AuthenticationException> profileUrl, UUID uuid) {
+        try {
+            @Nullable Path file = profileCacheFile(profileUrl.apply(uuid));
+            if (file != null && Files.isRegularFile(file)) {
+                @Nullable CompleteGameProfile profile = JsonUtils.fromJsonFile(file, CompleteGameProfile.class);
+                if (profile != null && uuid.equals(profile.getId())) return Optional.of(profile);
+            }
+        } catch (AuthenticationException | IOException | JsonParseException e) {
+            LOG.debug("Unable to read cached profile " + uuid + ": " + e.getMessage());
+        }
+        return Optional.empty();
+    }
+
+    /// Saves a successful public profile lookup without making cache failures affect avatar loading.
+    private static void saveCachedProfile(ExceptionalFunction<UUID, WebURL, AuthenticationException> profileUrl,
+                                          UUID uuid, Optional<CompleteGameProfile> profile) {
+        try {
+            @Nullable Path file = profileCacheFile(profileUrl.apply(uuid));
+            if (file == null) return;
+            if (profile.isPresent()) {
+                FileUtils.saveSafely(file, JsonUtils.GSON.toJson(profile.get()));
+            } else {
+                Files.deleteIfExists(file);
+            }
+        } catch (AuthenticationException | IOException | JsonParseException e) {
+            LOG.debug("Unable to save cached profile " + uuid + ": " + e.getMessage());
+        }
     }
 
     public ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> getProfileRepository() {

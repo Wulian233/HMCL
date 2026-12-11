@@ -13,6 +13,7 @@ import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.image.Image;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.auth.Account;
+import org.jackhuang.hmcl.auth.AuthenticationException;
 import org.jackhuang.hmcl.auth.ServerResponseMalformedException;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
 import org.jackhuang.hmcl.auth.offline.OfflineAccount;
@@ -25,12 +26,16 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.util.Holder;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
+import org.jackhuang.hmcl.util.javafx.ObservableOptionalCache;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -63,9 +68,13 @@ public final class TexturesLoader {
 
     private static final ThreadPoolExecutor POOL = threadPool("TexturesDownload", true, 2, 10, TimeUnit.SECONDS);
     private static final Path TEXTURES_DIR = Metadata.HMCL_USER_HOME.resolve("skins");
+    /// Recently decoded textures, shared by all avatar bindings and backed by the skin disk cache.
+    private static final LinkedHashMap<String, SoftReference<Image>> TEXTURE_IMAGES = new LinkedHashMap<>(16, 0.75f, true);
+    /// Bounds the number of URLs retained even if JavaFX images are reclaimed under memory pressure.
+    private static final int TEXTURE_IMAGE_LIMIT = 512;
 
-    private static Path getTexturePath(Texture texture) {
-        String url = texture.url();
+    /// Returns the disk cache path for a valid texture URL.
+    private static Path getTexturePath(String url) {
         int slash = url.lastIndexOf('/');
         int dot = url.lastIndexOf('.');
         if (dot < slash) {
@@ -78,22 +87,26 @@ public final class TexturesLoader {
 
     /// Loads the image and metadata for the supplied texture.
     public static LoadedTexture loadTexture(Texture texture) throws Exception {
-        if (StringUtils.isBlank(texture.url())) {
+        @Nullable String url = texture.url();
+        if (StringUtils.isBlank(url)) {
             throw new IOException("Texture url is empty");
         }
 
-        Path file = getTexturePath(texture);
+        @Nullable Image cached = getCachedTextureImage(url);
+        if (cached != null) return loadedTexture(texture, cached);
+
+        Path file = getTexturePath(url);
         if (!Files.isRegularFile(file)) {
             // download it
             try {
-                new FileDownloadTask(DownloadProviders.getDownloadProvider().getDownloadCandidates(texture.url()), file).run();
-                LOG.info("Texture downloaded: " + texture.url());
+                new FileDownloadTask(DownloadProviders.getDownloadProvider().getDownloadCandidates(url), file).run();
+                LOG.info("Texture downloaded: " + url);
             } catch (Exception e) {
                 if (Files.isRegularFile(file)) {
                     // concurrency conflict?
-                    LOG.warning("Failed to download texture " + texture.url() + ", but the file is available", e);
+                    LOG.warning("Failed to download texture " + url + ", but the file is available", e);
                 } else {
-                    throw new IOException("Failed to download texture " + texture.url());
+                    throw new IOException("Failed to download texture " + url, e);
                 }
             }
         }
@@ -103,14 +116,27 @@ public final class TexturesLoader {
             img = new Image(in);
         }
 
-        if (img.isError())
-            throw img.getException();
+        if (img.isError()) throw new IOException("Failed to decode texture " + url, img.getException());
 
-        Map<String, String> metadata = texture.metadata();
-        if (metadata == null) {
-            metadata = emptyMap();
+        synchronized (TEXTURE_IMAGES) {
+            TEXTURE_IMAGES.put(url, new SoftReference<>(img));
+            if (TEXTURE_IMAGES.size() > TEXTURE_IMAGE_LIMIT) TEXTURE_IMAGES.pollFirstEntry();
         }
-        return new LoadedTexture(img, metadata);
+        return loadedTexture(texture, img);
+    }
+
+    /// Returns a decoded texture without accessing the disk or network.
+    private static @Nullable Image getCachedTextureImage(@Nullable String url) {
+        synchronized (TEXTURE_IMAGES) {
+            @Nullable SoftReference<Image> cached = TEXTURE_IMAGES.get(url);
+            return cached == null ? null : cached.get();
+        }
+    }
+
+    /// Pairs a decoded image with the metadata from the current texture record.
+    private static LoadedTexture loadedTexture(Texture texture, Image image) {
+        @Nullable Map<String, String> metadata = texture.metadata();
+        return new LoadedTexture(image, metadata == null ? emptyMap() : metadata);
     }
     // ====
 
@@ -147,15 +173,17 @@ public final class TexturesLoader {
     }
 
     private static ObjectBinding<LoadedTexture> profileSkinBinding(ObservableValue<Optional<CompleteGameProfile>> profile, UUID uuid) {
-        var textures = BindingMapping.of(profile).map(value -> value.flatMap(properties -> {
-            try {
-                return YggdrasilService.getTextures(properties);
-            } catch (ServerResponseMalformedException e) {
-                LOG.warning("Failed to parse texture payload", e);
-                return Optional.empty();
-            }
-        }));
-        return textureSkinBinding(textures, getDefaultSkin(uuid));
+        return textureSkinBinding(BindingMapping.of(profile).map(value -> value.flatMap(TexturesLoader::profileTextures)), getDefaultSkin(uuid));
+    }
+
+    /// Reads texture properties, treating malformed payloads as missing textures.
+    private static Optional<Map<TextureType, Texture>> profileTextures(CompleteGameProfile profile) {
+        try {
+            return YggdrasilService.getTextures(profile);
+        } catch (ServerResponseMalformedException e) {
+            LOG.warning("Failed to parse texture payload", e);
+            return Optional.empty();
+        }
     }
 
     /// Loads the skin texture on the shared download pool, using the existing disk cache.
@@ -167,6 +195,9 @@ public final class TexturesLoader {
                     if (skin.isEmpty()) return CompletableFuture.completedFuture(fallback);
 
                     Texture texture = skin.get();
+                    @Nullable Image cached = getCachedTextureImage(texture.url());
+                    if (cached != null) return CompletableFuture.completedFuture(loadedTexture(texture, cached));
+
                     return CompletableFuture.supplyAsync(() -> {
                         try {
                             return loadTexture(texture);
@@ -284,14 +315,31 @@ public final class TexturesLoader {
     public static void bindAvatar(Canvas canvas, Account account, UUID uuid) {
         if (account.getProfileID().equals(uuid)) {
             bindAvatar(canvas, account);
-        } else if (account instanceof MicrosoftAccount microsoft) {
-            fxAvatarBinding(canvas, profileSkinBinding(microsoft.getService().getProfileRepository().binding(uuid), uuid));
-        } else if (account instanceof YggdrasilAccount yggdrasil) {
-            bindAvatar(canvas, yggdrasil.getYggdrasilService(), uuid);
         } else {
-            unbindAvatar(canvas);
-            drawAvatar(canvas, getDefaultSkin(uuid).image());
+            var profiles = profileRepository(account);
+            if (profiles.isPresent()) {
+                fxAvatarBinding(canvas, profileSkinBinding(profiles.get().binding(uuid), uuid));
+            } else {
+                unbindAvatar(canvas);
+                drawAvatar(canvas, getDefaultSkin(uuid).image());
+            }
         }
+    }
+
+    /// Returns a player's already decoded skin immediately while a virtual list cell is being reused.
+    public static Optional<Image> getCachedAvatarSkin(Account account, UUID uuid) {
+        return profileRepository(account)
+                .flatMap(profiles -> profiles.getImmediately(uuid))
+                .flatMap(TexturesLoader::profileTextures)
+                .map(textures -> textures.get(TextureType.SKIN))
+                .map(texture -> getCachedTextureImage(texture.url()));
+    }
+
+    /// Returns the existing remote profile cache associated with the account's authentication service.
+    private static Optional<ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException>> profileRepository(Account account) {
+        if (account instanceof MicrosoftAccount microsoft) return Optional.of(microsoft.getService().getProfileRepository());
+        if (account instanceof YggdrasilAccount yggdrasil) return Optional.of(yggdrasil.getYggdrasilService().getProfileRepository());
+        return Optional.empty();
     }
 
     public static void bindAvatar(Canvas canvas, Account account) {
