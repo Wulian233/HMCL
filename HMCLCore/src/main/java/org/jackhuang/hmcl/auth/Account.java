@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.auth;
 
 import com.google.gson.JsonObject;
+import com.google.gson.annotations.SerializedName;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
 import javafx.beans.Observable;
@@ -14,13 +15,17 @@ import javafx.beans.property.SimpleBooleanProperty;
 import org.jackhuang.hmcl.auth.yggdrasil.Texture;
 import org.jackhuang.hmcl.auth.yggdrasil.TextureType;
 import org.jackhuang.hmcl.util.ToStringBuilder;
+import org.jackhuang.hmcl.util.gson.JsonSerializable;
 import org.jackhuang.hmcl.util.gson.JsonUtils;
 import org.jackhuang.hmcl.util.javafx.ObservableHelper;
 import org.jetbrains.annotations.MustBeInvokedByOverriders;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -199,5 +204,99 @@ public abstract class Account implements Observable {
                 .append("profileID", getProfileID())
                 .append("portable", isPortable())
                 .toString();
+    }
+
+    /// Provides access to an authenticated account's friendships and presence.
+    @NotNullByDefault
+    public interface FriendControl {
+        /// Fetches friends and pending requests.
+        FriendResponse getFriendList() throws IOException;
+
+        /// Updates the relationship with a player identified by name or profile UUID.
+        FriendResponse updateFriend(@Nullable String name, @Nullable UUID uuid, FriendUpdateType updateType) throws IOException;
+
+        /// Publishes the caller's presence and fetches friends' presence.
+        PresenceResponse getPresence(PresenceStatus selfPresence) throws IOException;
+
+        /// The friendship and pending request lists returned by the server.
+        ///
+        /// @param friends the confirmed friendships
+        /// @param incomingRequests the requests received by this account
+        /// @param outgoingRequests the requests sent by this account
+        /// @param empty whether the server reports that all three lists are empty
+        @JsonSerializable
+        @NotNullByDefault
+        record FriendResponse(
+                @SerializedName("friends") List<FriendItem> friends,
+                @SerializedName("incomingRequests") List<FriendItem> incomingRequests,
+                @SerializedName("outgoingRequests") List<FriendItem> outgoingRequests,
+                @SerializedName("empty") boolean empty) {
+            /// Treats omitted lists from the service as empty lists.
+            public FriendResponse(@Nullable List<FriendItem> friends, @Nullable List<FriendItem> incomingRequests,
+                                  @Nullable List<FriendItem> outgoingRequests, boolean empty) {
+                this.friends = Objects.requireNonNullElse(friends, List.of());
+                this.incomingRequests = Objects.requireNonNullElse(incomingRequests, List.of());
+                this.outgoingRequests = Objects.requireNonNullElse(outgoingRequests, List.of());
+                this.empty = empty;
+            }
+        }
+
+        /// Identifies a friend or the other player in a pending request.
+        ///
+        /// @param profileId the player's profile UUID
+        /// @param name the player's display name
+        @JsonSerializable
+        @NotNullByDefault
+        record FriendItem(
+                @SerializedName("profileId") UUID profileId,
+                @SerializedName("name") String name) {
+        }
+
+        /// Operations supported by the friend update endpoint.
+        @NotNullByDefault
+        enum FriendUpdateType {
+            /// Sends or accepts a friend request.
+            ADD,
+            /// Removes a friend, rejects a request, or revokes a request.
+            REMOVE,
+        }
+
+        /// The response from the presence endpoint.
+        ///
+        /// @param presence the reported presence records, if supplied
+        @JsonSerializable
+        @NotNullByDefault
+        record PresenceResponse(@SerializedName("presence") @Nullable List<PresenceItem> presence) {
+        }
+
+        /// The presence information for one player.
+        ///
+        /// @param profileId the player's profile UUID
+        /// @param status the player's reported presence
+        /// @param lastUpdated the time of the last update, if available
+        @JsonSerializable
+        @NotNullByDefault
+        record PresenceItem(
+                @SerializedName("profileId") UUID profileId,
+                @SerializedName("status") @Nullable PresenceStatus status,
+                @SerializedName("lastUpdated") @Nullable Instant lastUpdated) {
+        }
+
+        /// Presence states reported by the Minecraft services API.
+        @NotNullByDefault
+        enum PresenceStatus {
+            /// The player is offline.
+            OFFLINE,
+            /// The player is online.
+            ONLINE,
+            /// The player is in a local world.
+            PLAYING_OFFLINE,
+            /// The player is in a hosted world.
+            PLAYING_HOSTED_SERVER,
+            /// The player is in a Minecraft Realms world.
+            PLAYING_REALMS,
+            /// The player is on a third-party server.
+            PLAYING_SERVER
+        }
     }
 }

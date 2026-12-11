@@ -119,6 +119,10 @@ public class AccountListItem extends RadioButton {
         }
     }
 
+    public ObservableBooleanValue canAddFriend() {
+        return createBooleanBinding(() -> account instanceof Account.FriendControl);
+    }
+
     /**
      * @return the skin upload task, null if no file is selected
      */

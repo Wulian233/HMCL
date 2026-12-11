@@ -17,6 +17,7 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.auth.Account;
+import org.jackhuang.hmcl.auth.Account.FriendControl;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorAccount;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorServer;
 import org.jackhuang.hmcl.auth.microsoft.MicrosoftAccount;
@@ -28,13 +29,16 @@ import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.account.friend.FriendPage;
 import org.jackhuang.hmcl.ui.construct.SpinnerPane;
 import org.jackhuang.hmcl.util.javafx.BindingMapping;
+import org.jetbrains.annotations.Nullable;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 public final class AccountListItemSkin extends SkinBase<AccountListItem> {
 
+    /// Creates the account row and its available actions, including friend management.
     public AccountListItemSkin(AccountListItem skinnable) {
         super(skinnable);
 
@@ -114,15 +118,13 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         }
         btnRefresh.setOnAction(e -> {
             spinnerRefresh.showSpinner();
-            skinnable.refreshAsync()
-                    .whenComplete(Schedulers.javafx(), ex -> {
-                        spinnerRefresh.hideSpinner();
+            skinnable.refreshAsync().whenComplete(Schedulers.javafx(), ex -> {
+                spinnerRefresh.hideSpinner();
 
-                        if (ex != null) {
-                            Controllers.showToast(Accounts.localizeErrorMessage(ex));
-                        }
-                    })
-                    .start();
+                if (ex != null) {
+                    Controllers.showToast(Accounts.localizeErrorMessage(ex));
+                }
+            }).start();
         });
         FXUtils.installFastTooltip(btnRefresh, i18n("button.refresh"));
         spinnerRefresh.setContent(btnRefresh);
@@ -131,12 +133,10 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         JFXButton btnUpload = FXUtils.newToggleButton4(SVG.CHECKROOM);
         SpinnerPane spinnerUpload = new SpinnerPane();
         btnUpload.setOnAction(e -> {
-            Task<?> uploadTask = skinnable.uploadSkin();
+            @Nullable Task<?> uploadTask = skinnable.uploadSkin();
             if (uploadTask != null) {
                 spinnerUpload.showSpinner();
-                uploadTask
-                        .whenComplete(Schedulers.javafx(), ex -> spinnerUpload.hideSpinner())
-                        .start();
+                uploadTask.whenComplete(Schedulers.javafx(), ex -> spinnerUpload.hideSpinner()).start();
             }
         });
         FXUtils.installFastTooltip(btnUpload, i18n("account.skin." + (skinnable.getAccount() instanceof OfflineAccount ? "edit" : "upload")));
@@ -144,6 +144,28 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         spinnerUpload.setContent(btnUpload);
         spinnerUpload.getStyleClass().add("small-spinner-pane");
         right.getChildren().add(spinnerUpload);
+
+        SpinnerPane spinnerFriend = new SpinnerPane();
+        spinnerFriend.getStyleClass().add("small-spinner-pane");
+        JFXButton btnFriend = FXUtils.newToggleButton4(SVG.GROUP);
+        btnFriend.disableProperty().bind(Bindings.not(skinnable.canAddFriend()));
+        FXUtils.installFastTooltip(btnFriend, i18n("account.friend"));
+        spinnerFriend.setContent(btnFriend);
+        btnFriend.setOnAction(actionEvent -> {
+            Account account = skinnable.getAccount();
+            if (!(account instanceof FriendControl control)) return;
+
+            spinnerFriend.showSpinner();
+            skinnable.refreshAsync().whenComplete(Schedulers.javafx(), exception -> {
+                spinnerFriend.hideSpinner();
+                if (exception == null) {
+                    Controllers.navigate(new FriendPage(account, control));
+                } else {
+                    Controllers.showToast(Accounts.localizeErrorMessage(exception));
+                }
+            }).start();
+        });
+        right.getChildren().add(spinnerFriend);
 
         JFXButton btnCopyUUID = FXUtils.newToggleButton4(SVG.CONTENT_COPY);
         btnCopyUUID.setOnAction(e -> FXUtils.copyText(skinnable.getAccount().getProfileID().toString()));
@@ -170,8 +192,7 @@ public final class AccountListItemSkin extends SkinBase<AccountListItem> {
         Accounts.getAccounts().remove(account);
         if (account.isPortable()) {
             account.setPortable(false);
-            if (!Accounts.getAccounts().contains(account))
-                Accounts.getAccounts().add(account);
+            if (!Accounts.getAccounts().contains(account)) Accounts.getAccounts().add(account);
         } else {
             account.setPortable(true);
             if (!Accounts.getAccounts().contains(account)) {
