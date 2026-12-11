@@ -55,7 +55,6 @@ public class MicrosoftService {
 
     private final ObservableOptionalCache<UUID, CompleteGameProfile, AuthenticationException> profileRepository;
 
-    /// Creates a Microsoft service with a shared cache for public Minecraft profiles.
     public MicrosoftService(OAuth.Callback callback) {
         this.callback = requireNonNull(callback);
         this.profileRepository = YggdrasilService.createProfileRepository(
@@ -260,7 +259,6 @@ public class MicrosoftService {
         return JsonUtils.fromNonNullJson(result, MinecraftProfileResponse.class);
     }
 
-    /// Fetches a public profile and preserves the HTTP status in the cause of a failed request.
     public Optional<CompleteGameProfile> getCompleteGameProfile(UUID uuid) throws AuthenticationException {
         Objects.requireNonNull(uuid);
 
@@ -509,26 +507,17 @@ public class MicrosoftService {
         }
     }
 
-    /// The error payload returned by Minecraft services.
     public static class MinecraftErrorResponse {
-        /// The failed request path, if supplied.
-        public @Nullable String path;
-        /// The error category, if supplied.
-        public @Nullable String errorType;
-        /// The error identifier, if supplied.
-        public @Nullable String error;
-        /// The error message, if supplied.
-        public @Nullable String errorMessage;
-        /// The developer-facing error message, if supplied.
-        public @Nullable String developerMessage;
-        /// Additional diagnostics, if supplied.
-        public @Nullable Details details;
+        public String path;
+        public String errorType;
+        public String error;
+        public String errorMessage;
+        public String developerMessage;
+        public Details details;
     }
 
-    /// Additional diagnostics for a Minecraft services error.
     public static class Details {
-        /// The endpoint-specific status code, if supplied.
-        public @Nullable String status;
+        public String status;
     }
 
     private static final Gson GSON = new GsonBuilder()

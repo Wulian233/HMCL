@@ -15,21 +15,11 @@ import org.jetbrains.annotations.Nullable;
 import java.util.*;
 import java.util.stream.Collectors;
 
-/// Holds authentication data returned by a Yggdrasil server or loaded from storage.
-///
-/// @param clientToken the identifier of the client that owns the session
-/// @param accessToken the session access token, if supplied
-/// @param selectedProfile the selected profile, if a character has been selected
-/// @param availableProfiles the available profiles, if returned by the server
-/// @param userProperties the user properties, if supplied
 @Immutable
-public record YggdrasilSession(String clientToken, @Nullable String accessToken,
-                               @Nullable GameProfile selectedProfile, @Nullable List<GameProfile> availableProfiles,
-                               @Nullable Map<String, String> userProperties) {
+public record YggdrasilSession(String clientToken, String accessToken, GameProfile selectedProfile,
+                               List<GameProfile> availableProfiles, Map<String, String> userProperties) {
 
-    /// Creates a session and registers its access token for log redaction.
-    public YggdrasilSession(String clientToken, @Nullable String accessToken, @Nullable GameProfile selectedProfile,
-                           @Nullable List<GameProfile> availableProfiles, @Nullable Map<String, String> userProperties) {
+    public YggdrasilSession(String clientToken, String accessToken, GameProfile selectedProfile, List<GameProfile> availableProfiles, Map<String, String> userProperties) {
         this.clientToken = clientToken;
         this.accessToken = accessToken;
         this.selectedProfile = selectedProfile;

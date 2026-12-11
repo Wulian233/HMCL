@@ -119,7 +119,6 @@ public class AccountListItem extends RadioButton {
         }
     }
 
-    /// Indicates whether the account type supports friend management.
     public ObservableBooleanValue canAddFriend() {
         return createBooleanBinding(() -> account instanceof Account.FriendControl);
     }
