@@ -275,10 +275,22 @@ public final class CurseForgeRemoteAddonRepository implements RemoteAddonReposit
 
     @Override
     public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id) throws IOException {
+        return getRemoteVersions(id, Map.of("pageSize", "10000"));
+    }
+
+    /// Requests files for the specified Minecraft version when checking for addon updates.
+    @Override
+    public Stream<RemoteAddon.Version> getRemoteVersionsById(DownloadProvider downloadProvider, String id, String gameVersion) throws IOException {
+        return getRemoteVersions(id, Map.of("pageSize", "10000", "gameVersion", gameVersion))
+                .filter(version -> version.gameVersions().contains(gameVersion));
+    }
+
+    /// Fetches CurseForge file metadata using the supplied query parameters.
+    private static Stream<RemoteAddon.Version> getRemoteVersions(String id, Map<String, String> query) throws IOException {
         SEMAPHORE.acquireUninterruptibly();
         try {
-            Response<List<CurseAddon.LatestFile>> response = withApiKey(HttpRequest.GET(PREFIX + "/v1/mods/" + id + "/files",
-                    pair("pageSize", "10000")))
+            String url = NetworkUtils.withQuery(PREFIX + "/v1/mods/" + id + "/files", query);
+            Response<List<CurseAddon.LatestFile>> response = withApiKey(HttpRequest.GET(url))
                     .retry(DEFAULT_RETRY_COUNT)
                     .getJson(Response.typeOf(listTypeOf(CurseAddon.LatestFile.class)));
             return response.data().stream().map(CurseAddon.LatestFile::toVersion);
